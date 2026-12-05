@@ -1,0 +1,36 @@
+# Entorno persistente del tester, separado de XAMPP y de sus datos.
+# Se combina con compose.yaml mediante tester.py.
+services:
+  api:
+    image: sistema-textil-api:tester
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    image: sistema-textil-web:tester
+    ports: ["127.0.0.1:${TESTER_PORT:-18080}:8080"]
+    networks: [default, tester_edge]
+  db:
+    image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${TESTER_DB_ROOT_PASSWORD:?Clave exclusiva del tester}
+      MARIADB_DATABASE: textil_tester
+    volumes:
+      - tester_db:/var/lib/mysql
+      - type: bind
+        source: ${TESTER_DIRECTORY}/schema.sql
+        target: /docker-entrypoint-initdb.d/001-schema.sql
+        read_only: true
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  tester_db:
+networks:
+  default:
+    internal: true
+  tester_edge:

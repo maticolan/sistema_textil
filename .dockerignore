@@ -1,0 +1,17 @@
+.git
+**/.env
+**/.env.*
+**/venv
+**/.venv
+**/node_modules
+**/dist
+**/__pycache__
+**/instance
+**/backups
+**/test_*.py
+**/qa_*.py
+docs
+*.sql
+*.xlsx
+*.jpg
+*.mp4

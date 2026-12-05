@@ -1,15 +1,24 @@
 import os
 from flask import Flask, jsonify, request
-from flask_cors import CORS
 import mysql.connector
 from dotenv import load_dotenv
 from werkzeug.security import generate_password_hash, check_password_hash
+from flask_jwt_extended import JWTManager, create_access_token, jwt_required, get_jwt_identity
 import time
 
 load_dotenv()
 
 app = Flask(__name__)
-CORS(app)
+
+jwt = JWTManager(app)
+from seguridad import configure,consume_login_attempt,valid_credentials,login_response,validate_password
+configure(app,jwt)
+
+from produccion import bp as produccion_bp, commit_data
+import equipo
+app.register_blueprint(produccion_bp)
+from planificacion import plan_bp
+app.register_blueprint(plan_bp)
 
 def get_db_connection():
     try:
@@ -33,57 +42,28 @@ def home():
 
 @app.route('/login', methods=['POST'])
 def login():
-    datos = request.json
-    usuario_recibido = datos.get('username')
-    password_recibida = datos.get('password')
-
-    conn = get_db_connection()
-    if conn and conn.is_connected():
-        cursor = conn.cursor(dictionary=True)
-
-        query = "SELECT * FROM usuario WHERE username = %s"
-        cursor.execute(query, (usuario_recibido,))
-        usuario_db = cursor.fetchone()
-
-        cursor.close()
-        conn.close()
-
-        if usuario_db:
-            es_password_valido = False
-
-            if usuario_db['tipo'] == 'Admin':
-                if check_password_hash(usuario_db['password'], password_recibida):
-                    es_password_valido = True
-            
-            elif usuario_db['tipo'] == 'Trabajadora':
-                if password_recibida == usuario_db['usuario_ingreso']:
-                    es_password_valido = True
-            
-            if es_password_valido:
-                return jsonify({
-                    "estado": "exito",
-                    "mensaje": "Login correcto",
-                    "nombre": usuario_db['nombre'],
-                    "rol": usuario_db['tipo'],
-                    "user_id": usuario_db['user_id']
-                })
-            else:
-                return jsonify({
-                    "estado": "error",
-                    "mensaje": "Contraseña incorrecta"
-                }), 401
-        else:
-            return jsonify({
-                "estado": "error",
-                "mensaje": "Usuario no encontrado"
-            }), 404
-    else:
-        return jsonify({
-            "estado": "error",
-            "mensaje": "Error de conexión a la base de datos"
-        }), 500 
+    datos=request.get_json()
+    username=datos.get('username','');password=datos.get('password','')
+    if not isinstance(username,str) or not username.strip() or len(username)>50 or not isinstance(password,str) or not password or len(password)>128:
+        return jsonify(estado='error',mensaje='Usuario o contraseña incorrectos.'),401
+    username=username.strip()
+    if not consume_login_attempt(username):
+        response=jsonify(estado='error',mensaje='Demasiados intentos. Espera 15 minutos antes de volver a intentar.')
+        response.headers['Retry-After']='900';return response,429
+    conn=get_db_connection()
+    if not conn:return jsonify(estado='error',mensaje='Servicio no disponible.'),503
+    cur=conn.cursor(dictionary=True)
+    try:
+        cur.execute('SELECT * FROM usuario WHERE username=%s',(username,));actor=cur.fetchone()
+        if not valid_credentials(actor,password,app.config['ALLOW_DNI_LOGIN']):
+            return jsonify(estado='error',mensaje='Usuario o contraseña incorrectos.'),401
+        if not actor['password'].startswith(('scrypt:','pbkdf2:')):
+            cur.execute('UPDATE usuario SET requiere_cambio_clave=1 WHERE user_id=%s',(actor['user_id'],));commit_data(conn,cur);actor['requiere_cambio_clave']=1
+    finally:cur.close();conn.close()
+    return login_response(actor)
 
 @app.route('/usuarios', methods=['POST'])
+@jwt_required()
 def crear_usuario():
     datos = request.json
     nombre = datos.get('nombre')
@@ -92,18 +72,23 @@ def crear_usuario():
     usuario_ingreso = datos.get('usuario_ingreso')
     password_recibida = datos.get('password')
 
-    if tipo == 'Admin':
-        password_db = generate_password_hash(password_recibida)
-    else:
-        password_db = 'no_importa'
-    
+    if tipo not in ('Admin','Trabajadora','Pantalla') or not isinstance(nombre,str) or not nombre.strip() or len(nombre)>100 or not isinstance(username,str) or not username.strip() or len(username)>50:
+        return jsonify(estado='error',mensaje='Completa un nombre, usuario y rol válidos.'),400
+    try: password_db=generate_password_hash(validate_password(password_recibida,username))
+    except ValueError as e:return jsonify(estado='error',mensaje=str(e)),400
+    if tipo=='Pantalla':
+        import secrets
+        usuario_ingreso=str(secrets.randbelow(90000000)+10000000)
+    if not isinstance(usuario_ingreso,str) or len(usuario_ingreso)!=8 or not usuario_ingreso.isdigit():
+        return jsonify(estado='error',mensaje='Ingresa un DNI de ocho dígitos.'),400
+
     conn = get_db_connection()
     if conn and conn.is_connected():
         cursor = conn.cursor()
         try:
-            query = "INSERT INTO usuario (nombre, username, tipo, usuario_ingreso, password) VALUES (%s, %s, %s, %s, %s)"
+            query = "INSERT INTO usuario (nombre, username, tipo, usuario_ingreso, password,requiere_cambio_clave) VALUES (%s, %s, %s, %s, %s,1)"
             cursor.execute(query, (nombre, username, tipo, usuario_ingreso, password_db))
-            conn.commit()
+            commit_data(conn,cursor)
             return jsonify({
                 "estado": "exito",
                 "mensaje": f"Usuario {username} creado correctamente"
@@ -128,12 +113,13 @@ def crear_usuario():
         }), 500
 
 @app.route('/usuarios', methods=['GET'])
+@jwt_required()
 def obtener_usuarios():
     conn = get_db_connection()
     if conn and conn.is_connected():
         cursor = conn.cursor(dictionary=True)
         try:
-            query = "SELECT user_id, nombre, username, tipo, usuario_ingreso FROM usuario WHERE tipo = 'Trabajadora' ORDER BY nombre ASC"
+            query = "SELECT user_id,nombre,username,tipo,IF(tipo='Trabajadora',usuario_ingreso,NULL) usuario_ingreso,requiere_cambio_clave FROM usuario WHERE tipo IN ('Trabajadora','Pantalla') ORDER BY nombre ASC"
             cursor.execute(query)
             usuarios = cursor.fetchall()
             return jsonify({
@@ -155,6 +141,7 @@ def obtener_usuarios():
         }), 500
 
 @app.route('/usuarios/<int:user_id>', methods=['PUT'])
+@jwt_required()
 def editar_usuario(user_id):
     datos = request.json
     nombre = datos.get('nombre')
@@ -171,7 +158,7 @@ def editar_usuario(user_id):
                 WHERE user_id = %s AND tipo = 'Trabajadora'
             """
             cursor.execute(query, (nombre, username, usuario_ingreso, user_id))
-            conn.commit()
+            commit_data(conn,cursor)
 
             return jsonify({
                 "estado": "exito",
@@ -197,6 +184,7 @@ def editar_usuario(user_id):
         }), 500
     
 @app.route('/usuarios/<int:user_id>', methods=['DELETE'])
+@jwt_required()
 def eliminar_usuario(user_id):
     conn = get_db_connection()
     if conn and conn.is_connected():
@@ -204,7 +192,7 @@ def eliminar_usuario(user_id):
         try:
             query = "DELETE FROM usuario WHERE user_id = %s AND tipo = 'Trabajadora'"
             cursor.execute(query, (user_id,))
-            conn.commit()
+            commit_data(conn,cursor)
 
             if cursor.rowcount > 0:
                 return jsonify({
@@ -231,6 +219,7 @@ def eliminar_usuario(user_id):
         }), 500
 
 @app.route('/areas', methods=['GET'])
+@jwt_required()
 def obtener_areas():
     conn = get_db_connection()
     if conn and conn.is_connected():
@@ -258,6 +247,7 @@ def obtener_areas():
         }), 500
     
 @app.route('/areas', methods=['POST'])
+@jwt_required()
 def crear_area():
     data = request.get_json()
     nombre = data.get('nombre')
@@ -274,7 +264,7 @@ def crear_area():
         try:
             query = "INSERT INTO area (nombre, estado) VALUES (%s, 'Activo')"
             cursor.execute(query, (nombre,))
-            conn.commit()
+            commit_data(conn,cursor)
 
             return jsonify({
                 "estado": "exito",
@@ -300,6 +290,7 @@ def crear_area():
         }), 500
 
 @app.route('/tipos_prendas', methods=['GET'])
+@jwt_required()
 def obtener_tipos_prendas():
     conn = get_db_connection()
     if conn and conn.is_connected():
@@ -327,6 +318,7 @@ def obtener_tipos_prendas():
         }), 500
     
 @app.route('/tipos_prendas', methods=['POST'])
+@jwt_required()
 def crear_tipo_prenda():
     data = request.get_json()
     nombre = data.get('nombre')
@@ -344,7 +336,7 @@ def crear_tipo_prenda():
         try:
             query = "INSERT INTO tipo_prenda (nombre, cod_prefijo) VALUES (%s, %s)"
             cursor.execute(query, (nombre, cod_prefijo))
-            conn.commit()
+            commit_data(conn,cursor)
 
             return jsonify({
                 "estado": "exito",
@@ -370,6 +362,7 @@ def crear_tipo_prenda():
         }), 500
 
 @app.route('/modelos_prendas', methods=['GET'])
+@jwt_required()
 def obtener_modelos_prendas():
     conn = get_db_connection()
     if conn and conn.is_connected():
@@ -403,6 +396,7 @@ def obtener_modelos_prendas():
         }), 500
     
 @app.route('/modelos_prendas', methods=['POST'])
+@jwt_required()
 def crear_modelo_prenda():
     data = request.get_json()
     nombre = data.get('nombre')
@@ -420,7 +414,7 @@ def crear_modelo_prenda():
         try:
             query = "INSERT INTO modelo_prenda (nombre, tipo_id) VALUES (%s, %s)"
             cursor.execute(query, (nombre, tipo_id))
-            conn.commit()
+            commit_data(conn,cursor)
 
             return jsonify({
                 "estado": "exito",
@@ -446,6 +440,7 @@ def crear_modelo_prenda():
         }), 500
 
 @app.route('/combinaciones_prendas', methods=['GET'])
+@jwt_required()
 def obtener_combinaciones_prendas():
     conn = get_db_connection()
     if conn and conn.is_connected():
@@ -480,6 +475,7 @@ def obtener_combinaciones_prendas():
         }), 500
     
 @app.route('/combinaciones_prendas', methods=['POST'])
+@jwt_required()
 def crear_combinacion_prenda():
     data = request.get_json()
     nombre = data.get('nombre')
@@ -497,7 +493,7 @@ def crear_combinacion_prenda():
         try:
             query = "INSERT INTO combinacion_prenda (nombre, modelo_id) VALUES (%s, %s)"
             cursor.execute(query, (nombre, modelo_id))
-            conn.commit()
+            commit_data(conn,cursor)
 
             return jsonify({
                 "estado": "exito",
@@ -523,6 +519,7 @@ def crear_combinacion_prenda():
         }), 500
 
 @app.route('/lotes_activos', methods=['GET'])
+@jwt_required()
 def obtener_lotes_activos():
     conn = get_db_connection()
     if conn and conn.is_connected():
@@ -558,7 +555,9 @@ def obtener_lotes_activos():
         }), 500
     
 @app.route('/registro_produccion', methods=['POST'])
+@jwt_required()
 def registrar_produccion():
+    usuario_actual = get_jwt_identity()
     try:
         data = request.get_json()
         numero_tarjeta = data.get('numero_tarjeta')
@@ -572,7 +571,11 @@ def registrar_produccion():
         conn = get_db_connection()
         if conn and conn.is_connected():
             cursor = conn.cursor()
-            
+            cursor.execute("SELECT tipo FROM usuario WHERE user_id=%s", (usuario_actual,))
+            actor = cursor.fetchone()
+            if not actor or actor[0] != 'Trabajadora':
+                return jsonify(estado='error', mensaje='Solo las trabajadoras pueden registrar trabajo'), 403
+
             # Verificar si el área es Tejido
             cursor.execute("SELECT nombre FROM area WHERE area_id = %s", (area_id,))
             area_row = cursor.fetchone()
@@ -611,7 +614,7 @@ def registrar_produccion():
                 VALUES (%s, %s, %s, NOW(), %s, %s)
             """, (lote_id, area_id, user_id, cantidad_aprob, cantidad_recha))
             
-            conn.commit()
+            commit_data(conn,cursor)
             
             mensaje_exito = f"Remetido registrado (Tarjeta: {numero_tarjeta})" if es_remetido else f"Producción registrada: {cantidad_aprob} un. (Tarjeta: {numero_tarjeta})"
             
@@ -634,6 +637,7 @@ def registrar_produccion():
             conn.close()
     
 @app.route('/orden_anual', methods=['POST'])
+@jwt_required()
 def crear_orden_anual():
     data = request.get_json()
     combinacion_id = data.get('combinacion_id')
@@ -656,7 +660,7 @@ def crear_orden_anual():
                 ON DUPLICATE KEY UPDATE cantidad = %s
             """
             cursor.execute(query, (combinacion_id, cantidad, cantidad))
-            conn.commit()
+            commit_data(conn,cursor)
 
             return jsonify({
                 "estado": "exito",
@@ -677,11 +681,16 @@ def crear_orden_anual():
         }), 500
 
 @app.route('/dashboard', methods=['GET'])
+@jwt_required()
 def obtener_dashboard():
     conn = get_db_connection()
     if conn and conn.is_connected():
         cursor = conn.cursor(dictionary=True)
         try:
+            cursor.execute("SELECT tipo FROM usuario WHERE user_id=%s", (get_jwt_identity(),))
+            actor = cursor.fetchone()
+            if not actor or actor['tipo'] != 'Admin':
+                return jsonify(estado='error', mensaje='El desempeño es exclusivo de administración'), 403
             # 1. Producción Diaria (Tejido) - Solo lo de hoy
             query_tejido_hoy = """
                 SELECT COALESCE(SUM(rp.cantidad_aprob), 0) AS total_tejido_hoy
@@ -739,6 +748,7 @@ def obtener_dashboard():
         }), 500
 
 @app.route('/orden_anual', methods=['GET'])
+@jwt_required()
 def obtener_ordenes_anuales():
     conn = get_db_connection()
     if conn and conn.is_connected():
@@ -772,6 +782,7 @@ def obtener_ordenes_anuales():
         }), 500
 
 @app.route('/orden_activa_detalle', methods=['POST'])
+@jwt_required()
 def crear_detalle_orden():
     data = request.get_json()
     metas = data.get('metas') 
@@ -787,24 +798,35 @@ def crear_detalle_orden():
     if conn and conn.is_connected():
         cursor = conn.cursor(dictionary=True)
         try:
-            # 2. Procesar las metas guardándolas en "lote" asociadas a la orden elegida
+            cursor.execute("SELECT tipo FROM usuario WHERE user_id=%s", (get_jwt_identity(),))
+            actor = cursor.fetchone()
+            if not actor or actor['tipo'] != 'Admin':
+                return jsonify(estado='error', mensaje='Acción reservada a administración'), 403
+            cursor.execute("SELECT orden_id FROM orden_produccion WHERE orden_id=%s AND estado='Activo' FOR UPDATE", (orden_id,))
+            if not cursor.fetchone():
+                return jsonify(estado='error', mensaje='Selecciona una orden activa'), 400
+            # La demanda pertenece al detalle de orden; los rollos se crean con tarjetas.
             for meta in metas:
                 comb_id = meta.get('combinacion_id')
                 cantidad = meta.get('cantidad')
                 if comb_id and cantidad:
-                    cursor.execute("SELECT lote_id FROM lote WHERE orden_id = %s AND combina_id = %s", (orden_id, comb_id))
+                    from produccion import number
+                    cantidad = number(cantidad, 'Cantidad solicitada', minimum=1, integer=True)
+                    cursor.execute("SELECT detalle_id FROM detalle_orden WHERE orden_id = %s AND combina_id = %s FOR UPDATE", (orden_id, comb_id))
                     lote_existente = cursor.fetchone()
                     
                     if lote_existente:
-                        cursor.execute("UPDATE lote SET cantidad_solici = %s WHERE lote_id = %s", (cantidad, lote_existente['lote_id']))
+                        cursor.execute("SELECT COALESCE(SUM(total_piezas_tejer),0) asignadas FROM tarjeta_produccion WHERE detalle_id=%s", (lote_existente['detalle_id'],))
+                        if cantidad < cursor.fetchone()['asignadas']:
+                            raise ValueError('El pedido no puede ser menor que las prendas asignadas a tarjetas.')
+                        cursor.execute("UPDATE detalle_orden SET cantidad_solicitada = %s WHERE detalle_id = %s", (cantidad, lote_existente['detalle_id']))
                     else:
-                        codigo_meta = f"META-O{orden_id}-C{comb_id}"
                         cursor.execute("""
-                            INSERT INTO lote (orden_id, combina_id, cantidad_solici, cantidad_despa, codigo, estado) 
-                            VALUES (%s, %s, %s, 0, %s, 'Activo')
-                        """, (orden_id, comb_id, cantidad, codigo_meta))
+                            INSERT INTO detalle_orden (orden_id, combina_id, cantidad_solicitada)
+                            VALUES (%s, %s, %s)
+                        """, (orden_id, comb_id, cantidad))
             
-            conn.commit()
+            commit_data(conn,cursor)
             return jsonify({"estado": "exito", "mensaje": f"{len(metas)} metas asignadas correctamente"})
         except Exception as e:
             conn.rollback() 
@@ -816,6 +838,7 @@ def crear_detalle_orden():
         return jsonify({"estado": "error", "mensaje": "Error de conexión"}), 500
     
 @app.route('/orden_activa_detalle', methods=['GET'])
+@jwt_required()
 def obtener_detalles_orden():
     conn = get_db_connection()
     if conn and conn.is_connected():
@@ -830,9 +853,9 @@ def obtener_detalles_orden():
 
             # 2. Obtener los detalles de todas las órdenes activas
             query = """
-                SELECT op.orden_id, op.numero_orden, op.anio, l.cantidad_solici AS cantidad, 
+                SELECT op.orden_id, op.numero_orden, op.anio, l.cantidad_solicitada AS cantidad,
                        CONCAT(t.cod_prefijo, m.nombre, '-', c.nombre) AS combinacion_nombre
-                FROM lote l
+                FROM detalle_orden l
                 JOIN orden_produccion op ON l.orden_id = op.orden_id
                 JOIN combinacion_prenda c ON l.combina_id = c.combina_id
                 JOIN modelo_prenda m ON c.modelo_id = m.modelo_id
@@ -856,4 +879,4 @@ def obtener_detalles_orden():
     return jsonify({"estado": "error", "mensaje": "Error de conexión"}), 500
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(debug=False, host='127.0.0.1', port=5000)

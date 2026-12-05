@@ -1,0 +1,52 @@
+# Ensayo local desechable. Usar junto a compose.yaml, nunca como despliegue real.
+services:
+  api:
+    image: sistema-textil-api:validacion
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    image: sistema-textil-web:validacion
+    ports:
+      - "127.0.0.1:${QA_HTTP_PORT}:8080"
+    networks: [default, validation_edge]
+  db:
+    image: mariadb:11.4@sha256:221c31c85c2243416cd7067326bc803694243bcf1d1edd3e655bee3e3124a476
+    environment:
+      MARIADB_ROOT_PASSWORD: ${QA_DB_ROOT_PASSWORD:?Solo para el ensayo}
+      MARIADB_DATABASE: textil_validacion
+    volumes:
+      - validation_db:/var/lib/mysql
+      - type: bind
+        source: ${QA_DIRECTORY}/schema.sql
+        target: /docker-entrypoint-initdb.d/001-schema.sql
+        read_only: true
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    security_opt: ["no-new-privileges:true"]
+  tls:
+    image: sistema-textil-web:validacion
+    depends_on: [web]
+    ports:
+      - "127.0.0.1:${QA_HTTPS_PORT}:8443"
+    volumes:
+      - type: bind
+        source: ${QA_DIRECTORY}/gateway.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+      - type: bind
+        source: ${QA_DIRECTORY}/tls
+        target: /run/tls
+        read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    networks: [validation_edge]
+volumes:
+  validation_db:
+networks:
+  default:
+    internal: true
+  validation_edge:

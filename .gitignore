@@ -12,11 +12,25 @@ instance/
 
 # Variables de entorno (¡nunca subas contraseñas o credenciales locales!)
 .env
+.env.*
+!.env.example
 
 # XAMPP / Base de datos (ignorar respaldos de BD locales)
 *.sql
+!backend/migrations/*.sql
 *.sqlite3
 
 # Archivos de sistema operativo
 .DS_Store
 Thumbs.db
+
+# Material de reuniones y datos privados de la empresa
+*.xlsx
+*.jpg
+*.mp4
+*.docx
+docs/qa/
+docs/reunion_*/
+docs/datos_recibidos/
+*.exe
+tester-local/

@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "Wallo & Lily · Producción",
+  "short_name": "Wallo & Lily",
+  "description": "Control de producción de tejido y acabado.",
+  "lang": "es-PE",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fbf7f8",
+  "theme_color": "#9c4857",
+  "prefer_related_applications": false,
+  "icons": [
+    { "src": "/app-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/app-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

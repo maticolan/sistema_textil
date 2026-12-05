@@ -1,0 +1,6 @@
+.app-toast { position:fixed; top:20px; right:20px; z-index:10000; display:flex; align-items:flex-start; gap:18px; width:max-content; max-width:min(460px,calc(100vw - 32px)); padding:16px 18px; border:1px solid #b9d4c0; border-left:4px solid #537d62; border-radius:10px; background:#f4faf5; color:#23462d; box-shadow:0 8px 28px #2b23251c; font:14px/1.5 sans-serif; overflow-wrap:anywhere; }
+.app-toast.is-error { background:#fff6f6; border-color:#ecc5cb; border-left-color:#a73c50; color:#802d3b; }
+.app-toast button { flex-shrink:0; border:0; background:transparent; color:inherit; padding:0 4px; font-size:22px; line-height:1; cursor:pointer; }
+.app-toast button:focus-visible { outline:2px solid currentColor; outline-offset:3px; }
+@media(max-width:600px) { .app-toast { top:12px; right:16px; } }
+@media print { .app-toast { display:none; } }

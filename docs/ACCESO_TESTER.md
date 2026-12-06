@@ -38,6 +38,8 @@ su clave al primer ingreso. No adjuntar ese archivo completo al repositorio.
 
 ```powershell
 .\backend\venv\Scripts\python.exe deploy/tester.py share --email CORREO_DEL_TESTER
+# Para añadir otro correo conservando los actuales y renovar el enlace:
+.\backend\venv\Scripts\python.exe deploy/tester.py share --email OTRO_CORREO --replace
 .\backend\venv\Scripts\python.exe deploy/tester.py status
 # Para retirar el acceso conservando datos:
 .\backend\venv\Scripts\python.exe deploy/tester.py stop
@@ -46,6 +48,9 @@ su clave al primer ingreso. No adjuntar ese archivo completo al repositorio.
 Cloudflare solicita un código enviado al correo autorizado antes de permitir
 acceder al sistema. Después, el tester inicia sesión con una cuenta de la
 aplicación. No se admiten comodines ni acceso para dominios completos.
+Se puede repetir `--email` para autorizar varias personas. `--replace` conserva
+los correos anteriores y añade los nuevos; genera un enlace diferente para
+todos, sin borrar cuentas ni datos. El enlace anterior deja de estar disponible.
 La API conserva HTTPS obligatorio, cookies Secure/HttpOnly, CSRF y permisos.
 API y BD no publican puertos; solo la web escucha en 127.0.0.1:18080.
 

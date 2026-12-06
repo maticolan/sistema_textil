@@ -124,24 +124,50 @@ def init(schema_file):
     print('Sin acceso público. Ejecuta share --email con el correo autorizado del tester.')
 
 
-def share(email):
-    if not re.fullmatch(r'[^\s@,*]+@[^\s@,*]+\.[^\s@,*]+', email):
-        raise RuntimeError('Indica un correo individual; no se permiten comodines ni dominios completos.')
+def allowed_emails(emails):
+    result = []
+    for email in emails:
+        email = email.strip().lower()
+        if len(email)>254 or not re.fullmatch(r'[^\s@,*]+@[^\s@,*]+\.[^\s@,*]+', email):
+            raise RuntimeError('Indica correos individuales; no se permiten comodines ni dominios completos.')
+        if email not in result:result.append(email)
+    if not result:raise RuntimeError('Indica al menos un correo autorizado.')
+    return result
+
+
+def stop_tunnel(config):
+    # Solo el binario del túnel propio, nunca un PID que pudo ser reutilizado.
+    if config.get('tunnel_pid') and os.name == 'nt':
+        pid = int(config['tunnel_pid'])
+        binary = str(STATE / 'tools/cloudflared.exe').replace("'", "''")
+        script = (f"$p=Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; "
+                  f"if ($p -and $p.ExecutablePath -eq '{binary}') {{ Stop-Process -Id {pid} }}")
+        run(['powershell', '-NoProfile', '-Command', script])
+    config.pop('tunnel_pid', None)
+    save(config)
+
+
+def share(emails, replace=False):
+    emails=allowed_emails(emails)
     config = read_config()
     if not config.get('initialized'):
         raise RuntimeError('La inicialización no terminó. Revisa el entorno antes de compartir.')
     if config.get('tunnel_pid'):
-        raise RuntimeError('Ya hay un enlace registrado. Consulta status; usa stop antes de reemplazarlo.')
+        if not replace:
+            raise RuntimeError('Ya hay un enlace registrado. Usa --replace para añadir correos y renovar el enlace.')
+        emails=allowed_emails(config.get('tester_emails', [config['tester_email']]) + emails)
     binary = STATE / 'tools/cloudflared.exe'
     if not binary.exists():
         raise RuntimeError('Falta cloudflared oficial en ' + str(binary))
     if '--allowed-mail' not in run([str(binary), 'tunnel', '--help']):
         raise RuntimeError('Actualiza cloudflared: esta versión no permite restringir por correo.')
+    if config.get('tunnel_pid'):stop_tunnel(config)
     dc(config, 'up', '-d', '--no-build')
     log = STATE / 'tunnel.log'
     with log.open('w', encoding='utf-8') as stream:
+        email_args=[arg for email in emails for arg in ('--allowed-mail', email)]
         process = subprocess.Popen([str(binary), 'tunnel', '--no-autoupdate', '--url',
-                                    f"http://127.0.0.1:{config['port']}", '--allowed-mail', email],
+                                    f"http://127.0.0.1:{config['port']}", *email_args],
                                    stdout=stream, stderr=subprocess.STDOUT,
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     try:
@@ -150,10 +176,10 @@ def share(email):
                 raise RuntimeError('El túnel no pudo iniciar; revisa el registro local: ' + str(log))
             match = re.search(r'https://[a-z0-9-]+\.trycloudflare\.com', log.read_text(encoding='utf-8', errors='replace'))
             if match:
-                config.update(origin=match[0], tunnel_pid=process.pid, tester_email=email)
+                config.update(origin=match[0], tunnel_pid=process.pid, tester_email=emails[0], tester_emails=emails)
                 save(config)
                 dc(config, 'up', '-d', '--no-build', '--force-recreate', 'api')
-                print('Enlace restringido al correo indicado: ' + config['origin'])
+                print('Enlace restringido a los correos indicados: ' + config['origin'])
                 return
             time.sleep(1)
         raise RuntimeError('Cloudflare no devolvió una URL en 60 segundos.')
@@ -166,15 +192,7 @@ def share(email):
 
 def stop():
     config = read_config()
-    # Solo el binario del túnel propio, nunca un PID que pudo ser reutilizado.
-    if config.get('tunnel_pid') and os.name == 'nt':
-        pid = int(config['tunnel_pid'])
-        binary = str(STATE / 'tools/cloudflared.exe').replace("'", "''")
-        script = (f"$p=Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; "
-                  f"if ($p -and $p.ExecutablePath -eq '{binary}') {{ Stop-Process -Id {pid} }}")
-        run(['powershell', '-NoProfile', '-Command', script])
-    config.pop('tunnel_pid', None)
-    save(config)
+    stop_tunnel(config)
     dc(config, 'stop')
     print('Acceso detenido. La base del tester se conserva.')
 
@@ -183,12 +201,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='action', required=True)
     commands.add_parser('init').add_argument('--schema-file', type=Path, required=True)
-    commands.add_parser('share').add_argument('--email', required=True)
+    sharing=commands.add_parser('share')
+    sharing.add_argument('--email', required=True, action='append')
+    sharing.add_argument('--replace', action='store_true', help='Añade correos a los actuales y renueva el enlace sin borrar datos.')
     for action in ('status', 'stop', 'start', 'build'):
         commands.add_parser(action)
     args = parser.parse_args()
     if args.action == 'init':init(args.schema_file)
-    elif args.action == 'share':share(args.email)
+    elif args.action == 'share':share(args.email,args.replace)
     elif args.action == 'stop':stop()
     elif args.action == 'build':build()
     elif args.action == 'start':

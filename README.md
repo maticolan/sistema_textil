@@ -11,8 +11,8 @@ programación por telar y despacho a almacenes A/B/C.
 ## Probar desde un celular
 
 Ver [Acceso del tester](docs/ACCESO_TESTER.md). El enlace HTTPS conecta con un
-entorno Docker separado, con datos ficticios y acceso restringido al correo
-del tester. El sitio puede instalarse desde un navegador compatible, sin APK.
+entorno Docker separado, con datos ficticios y credenciales privadas individuales.
+El sitio puede instalarse desde un navegador compatible, sin APK.
 GitHub aloja el código; la PC o servidor ejecuta la aplicación y la base.
 
 ## Desarrollo local

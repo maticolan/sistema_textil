@@ -36,6 +36,48 @@ su clave al primer ingreso. No adjuntar ese archivo completo al repositorio.
 
 ## Compartir y detener
 
+### Método vigente: claves privadas individuales
+
+El responsable aprobó el 5/12/2026 sustituir el PIN de Cloudflare, después de
+dos fallos del callback en distintos navegadores. Los registros mostraron
+ausencia de la cookie temporal de estado. No se atribuyó el fallo a una causa
+concreta del navegador ni se cambiaron sus protecciones.
+
+La alternativa conserva HTTPS, una puerta Nginx con claves aleatorias distintas
+por persona y el inicio de sesión propio de la aplicación. Sustituye la prueba
+de posesión del correo por otra contraseña: no constituye autenticación de
+dos factores. Se usa únicamente para el entorno temporal con datos ficticios.
+
+```powershell
+# Preparar y comprobar la puerta solo en 127.0.0.1:18081:
+.\backend\venv\Scripts\python.exe deploy/tester_gateway.py
+# Publicarla tras autorizar el cambio de método:
+.\backend\venv\Scripts\python.exe deploy/tester.py share --email CORREO_1 --email CORREO_2 --replace --password-gateway
+```
+
+Las claves de la puerta se guardan fuera de Git en
+`%LOCALAPPDATA%\SistemaTextilTester\gateway-auth\credentials.json`. Los hashes
+SHA-512 crypt con salt individual y 200000 rondas están en el archivo htpasswd.
+El navegador solicita primero esas credenciales privadas; después la aplicación
+solicita las suyas. La puerta no reenvía su cabecera Authorization a Flask.
+Rechaza visitas anónimas y claves incorrectas, limita solicitudes y redirige
+HTTP a HTTPS antes de pedir credenciales. API y BD conservan sus permisos y red
+privada. Los dos puertos web solo escuchan en 127.0.0.1.
+
+El modo se conserva para futuras renovaciones y para detener los contenedores.
+Antes de incorporar otra persona, preparar su cuenta privada en la puerta;
+el script rechaza publicar una lista que no coincida con las cuentas preparadas.
+Para producción se debe configurar el método de acceso definitivo y revisarlo.
+
+La alternativa se activó después de la aprobación del responsable. La comprobación
+externa validó rechazo de acceso anónimo y clave incorrecta, acceso de ambas
+cuentas privadas, manifiesto protegido, inicio de sesión del administrador,
+cookie Secure/HttpOnly, consulta de sesión y cierre con CSRF. Se verificó también
+que HTTP redirige a HTTPS antes de solicitar la clave. Las credenciales para cada
+persona se entregan en archivos privados separados, fuera del repositorio.
+
+### Método inicial por correo (histórico)
+
 ```powershell
 .\backend\venv\Scripts\python.exe deploy/tester.py share --email CORREO_DEL_TESTER
 # Para añadir otro correo conservando los actuales y renovar el enlace:

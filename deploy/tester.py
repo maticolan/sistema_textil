@@ -1,4 +1,4 @@
-"""Servidor del tester: datos sintéticos persistentes y enlace HTTPS por correo.
+"""Servidor del tester: datos sintéticos persistentes y enlace HTTPS privado.
 
 No publica Vite/Flask de desarrollo ni copia datos de las bases de XAMPP.
 Los secretos quedan en LOCALAPPDATA/SistemaTextilTester, fuera del repositorio.
@@ -47,9 +47,10 @@ def run(args, *, config=None, sql=None):
 
 
 def dc(config, *args, sql=None):
-    return run(['docker', 'compose', '--project-name', PROJECT,
-                '-f', str(ROOT / 'compose.yaml'), '-f', str(ROOT / 'deploy/compose.tester.yaml'),
-                *args], config=config, sql=sql)
+    files=['-f', str(ROOT / 'compose.yaml'), '-f', str(ROOT / 'deploy/compose.tester.yaml')]
+    if config.get('access_mode')=='password_gateway':
+        files+=['-f', str(ROOT / 'deploy/compose.tester-gateway.yaml')]
+    return run(['docker', 'compose', '--project-name', PROJECT,*files,*args], config=config, sql=sql)
 
 
 def save(config):
@@ -147,7 +148,7 @@ def stop_tunnel(config):
     save(config)
 
 
-def share(emails, replace=False):
+def share(emails, replace=False, password_gateway=False):
     emails=allowed_emails(emails)
     config = read_config()
     if not config.get('initialized'):
@@ -156,18 +157,26 @@ def share(emails, replace=False):
         if not replace:
             raise RuntimeError('Ya hay un enlace registrado. Usa --replace para añadir correos y renovar el enlace.')
         emails=allowed_emails(config.get('tester_emails', [config['tester_email']]) + emails)
+    password_gateway=password_gateway or config.get('access_mode')=='password_gateway'
+    if password_gateway:
+        from tester_gateway import prepare
+        prepare()
+        gateway_accounts=json.loads((STATE/'gateway-auth/credentials.json').read_text(encoding='utf-8'))
+        if {a['usuario'] for a in gateway_accounts}!=set(emails):
+            raise RuntimeError('Los correos deben coincidir con las cuentas privadas preparadas en la puerta de acceso.')
     binary = STATE / 'tools/cloudflared.exe'
     if not binary.exists():
         raise RuntimeError('Falta cloudflared oficial en ' + str(binary))
-    if '--allowed-mail' not in run([str(binary), 'tunnel', '--help']):
+    if not password_gateway and '--allowed-mail' not in run([str(binary), 'tunnel', '--help']):
         raise RuntimeError('Actualiza cloudflared: esta versión no permite restringir por correo.')
     if config.get('tunnel_pid'):stop_tunnel(config)
     dc(config, 'up', '-d', '--no-build')
     log = STATE / 'tunnel.log'
     with log.open('w', encoding='utf-8') as stream:
-        email_args=[arg for email in emails for arg in ('--allowed-mail', email)]
+        email_args=[] if password_gateway else [arg for email in emails for arg in ('--allowed-mail', email)]
+        origin_port=18081 if password_gateway else config['port']
         process = subprocess.Popen([str(binary), 'tunnel', '--no-autoupdate', '--url',
-                                    f"http://127.0.0.1:{config['port']}", *email_args],
+                                    f"http://127.0.0.1:{origin_port}", *email_args],
                                    stdout=stream, stderr=subprocess.STDOUT,
                                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
     try:
@@ -177,9 +186,10 @@ def share(emails, replace=False):
             match = re.search(r'https://[a-z0-9-]+\.trycloudflare\.com', log.read_text(encoding='utf-8', errors='replace'))
             if match:
                 config.update(origin=match[0], tunnel_pid=process.pid, tester_email=emails[0], tester_emails=emails)
+                config['access_mode']='password_gateway' if password_gateway else 'email_pin'
                 save(config)
                 dc(config, 'up', '-d', '--no-build', '--force-recreate', 'api')
-                print('Enlace restringido a los correos indicados: ' + config['origin'])
+                print(('Enlace con claves privadas individuales: ' if password_gateway else 'Enlace restringido a los correos indicados: ') + config['origin'])
                 return
             time.sleep(1)
         raise RuntimeError('Cloudflare no devolvió una URL en 60 segundos.')
@@ -204,11 +214,12 @@ def main():
     sharing=commands.add_parser('share')
     sharing.add_argument('--email', required=True, action='append')
     sharing.add_argument('--replace', action='store_true', help='Añade correos a los actuales y renueva el enlace sin borrar datos.')
+    sharing.add_argument('--password-gateway', action='store_true', help='Usar la puerta de claves privadas en lugar del PIN por correo; requiere aprobación del responsable.')
     for action in ('status', 'stop', 'start', 'build'):
         commands.add_parser(action)
     args = parser.parse_args()
     if args.action == 'init':init(args.schema_file)
-    elif args.action == 'share':share(args.email,args.replace)
+    elif args.action == 'share':share(args.email,args.replace,args.password_gateway)
     elif args.action == 'stop':stop()
     elif args.action == 'build':build()
     elif args.action == 'start':

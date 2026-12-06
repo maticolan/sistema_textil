@@ -87,7 +87,7 @@ HTTPS, cookies, IP observada y limitación con la cadena de proxies definitiva.
 
 Importar el esquema ampliado y datos autorizados en una base nueva. Aplicar las
 migraciones en orden con una cuenta de migración separada. Las migraciones
-001–012 extienden el esquema ampliado y no reconstruyen por sí solas todas las
+001–013 extienden el esquema ampliado y no reconstruyen por sí solas todas las
 tablas de un volcado antiguo de nueve tablas. La aplicación no ejecuta DDL al
 arrancar ni migra automáticamente una base de producción.
 

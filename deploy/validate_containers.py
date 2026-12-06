@@ -153,9 +153,11 @@ def main():
         catalog=admin.call('/api/produccion/pedidos')[0]
         assert len(catalog['detalles'])==1 and int(catalog['detalles'][0]['asignadas'])==3
         plan=admin.call('/api/produccion/planificacion/planes',dict(anio=day.year,inicio=str(day)))[0]['plan_id'];path=f'/api/produccion/planificacion/planes/{plan}'
+        admin.call(path+'/configuracion',dict(trabajadoras_acabado=1),method='PATCH')
         admin.call(path+'/asignaciones',dict(telar_id=large,trabajadora_1=2,trabajadora_2=3))
         admin.call(path+'/asignaciones',dict(telar_id=small,trabajadora_1=5))
         admin.call(path+'/cola',dict(telar_id=small,detalle_id=details[1],cantidad=10),expected=400)
+        admin.call(path+'/generar',{})
         schedule=admin.call(path)[0];task=schedule['empresa']['tareas'][0]
         admin.call(path+'/cola/'+str(task['item_id']),dict(turnos=2),method='PATCH')
         schedule=admin.call(path)[0];task=schedule['empresa']['tareas'][0]

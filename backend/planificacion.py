@@ -25,14 +25,24 @@ def load_plan(cur,plan_id,lock=False):
     if not plan: raise ValueError('Selecciona una programación anual.')
     return plan
 
-from programacion_tarjetas import entries,project
+from programacion_tarjetas import entries as card_entries,project as card_project
+import programacion_pedidos as pedidos
+
+
+def project(cur,plan,baseline=False):
+    return pedidos.project(cur,plan,baseline) if plan.get('origen')=='PEDIDOS' else card_project(cur,plan)
+
+
+def entries(cur,plan_id):
+    plan=load_plan(cur,plan_id)
+    return [r for r in project(cur,plan)['tareas'] if r['etapa']=='TEJIDO' and not r['propuesta']] if plan.get('origen')=='PEDIDOS' else card_entries(cur,plan_id)
 
 @plan_bp.get('/datos')
 @endpoint(admin=True)
 def data(conn,cur,user):
     cur.execute('SELECT * FROM telar ORDER BY numero'); looms=cur.fetchall()
     cur.execute("SELECT user_id,nombre FROM usuario WHERE tipo='Trabajadora' ORDER BY nombre"); workers=cur.fetchall()
-    cur.execute('SELECT plan_id,anio,inicio,dias_laborables,congelado_en FROM programacion_anual ORDER BY anio DESC'); plans=cur.fetchall()
+    cur.execute('SELECT plan_id,anio,inicio,dias_laborables,congelado_en,origen,trabajadoras_acabado,dias_despacho FROM programacion_anual ORDER BY anio DESC'); plans=cur.fetchall()
     cur.execute('''SELECT a.*,CONCAT(t.numero,' · ',CASE t.tamano WHEN 'CHICO' THEN 'Chico' WHEN 'GRANDE' THEN 'Grande' ELSE 'Sin clasificar' END,IF(COALESCE(t.nombre,'')='','',CONCAT(' · ',t.nombre))) telar,t.tamano tamano_telar,u.nombre trabajadora,p.anio FROM asignacion_anual_telar a JOIN telar t ON a.telar_id=t.telar_id JOIN usuario u ON a.user_id=u.user_id JOIN programacion_anual p ON a.plan_id=p.plan_id ORDER BY p.anio,t.numero,a.turno''')
     return dict(telares=looms,trabajadoras=workers,planes=plans,asignaciones=cur.fetchall())
 
@@ -55,19 +65,44 @@ def create(conn,cur,user):
     if year>2200: raise ValueError('El año de programación debe estar entre 2000 y 2200.')
     if start.year<2000 or start.year>year:
         raise ValueError('La fecha inicial puede ser del año programado o de un año anterior, desde el año 2000.')
-    cur.execute('INSERT INTO programacion_anual(anio,inicio,dias_laborables) VALUES (%s,%s,%s)',(year,start,'0,1,2,3,4,5'))
+    source=d.get('origen','PEDIDOS')
+    if source not in ('PEDIDOS','TARJETAS'):raise ValueError('Origen de programación no válido.')
+    cur.execute('INSERT INTO programacion_anual(anio,inicio,dias_laborables,origen) VALUES (%s,%s,%s,%s)',(year,start,'0,1,2,3,4,5',source))
     return dict(mensaje='Programación creada.',plan_id=cur.lastrowid)
 
 @plan_bp.get('/planes/<int:plan_id>')
 @endpoint(admin=True)
 def read(conn,cur,user,plan_id):
     p=load_plan(cur,plan_id)
-    return dict(empresa=project(cur,p),cliente=json.loads(p['cliente_snapshot']) if p['cliente_snapshot'] else None,congelado_en=p['congelado_en'])
+    fixed=json.loads(p['cliente_snapshot']) if p['cliente_snapshot'] else None
+    draft=project(cur,p,True) if not fixed and p.get('origen')=='PEDIDOS' else None
+    return dict(empresa=project(cur,p),cliente=fixed or draft,cliente_borrador=bool(draft),congelado_en=p['congelado_en'])
+
+
+@plan_bp.patch('/planes/<int:plan_id>/configuracion')
+@endpoint(admin=True)
+def configure_plan(conn,cur,user,plan_id):
+    load_plan(cur,plan_id,True);d=request.get_json() or {}
+    workers=int(number(d.get('trabajadoras_acabado'),'Trabajadoras de acabado',1,True))
+    delay=int(number(d.get('dias_despacho',0),'Días adicionales para despacho',0,True))
+    if workers>500 or delay>365:raise ValueError('Revisa la capacidad de acabado o el plazo de despacho.')
+    cur.execute('UPDATE programacion_anual SET trabajadoras_acabado=%s,dias_despacho=%s WHERE plan_id=%s',(workers,delay,plan_id))
+    return dict(mensaje='Capacidad de acabado guardada. La copia fija del cliente se conserva.')
+
+
+@plan_bp.post('/planes/<int:plan_id>/generar')
+@endpoint(admin=True)
+def generate(conn,cur,user,plan_id):
+    plan=load_plan(cur,plan_id,True)
+    if plan.get('origen')!='PEDIDOS':raise ValueError('Esta programación histórica utiliza tarjetas.')
+    count=pedidos.persist(cur,plan)
+    return dict(mensaje=f'{count} tandas guardadas desde el pedido. Ya puedes ajustar sus telares, prioridades y turnos.')
 
 @plan_bp.post('/planes/<int:plan_id>/cola')
 @endpoint(admin=True)
 def add(conn,cur,user,plan_id):
-    load_plan(cur,plan_id)
+    plan=load_plan(cur,plan_id)
+    if plan.get('origen')=='PEDIDOS':raise ValueError('Las cantidades se calculan desde el pedido y las prendas por lote. Guarda las tandas propuestas para ajustar sus telares y turnos.')
     raise ValueError('La producción se genera automáticamente desde las tarjetas del año. Registra allí la cantidad y el telar; aquí solo ajustas prioridad y turnos.')
 
 
@@ -85,7 +120,8 @@ def validate_workers(cur,d):
 @plan_bp.patch('/planes/<int:plan_id>/cola/<int:item_id>')
 @endpoint(admin=True)
 def change(conn,cur,user,plan_id,item_id):
-    load_plan(cur,plan_id,True);d=request.get_json() or {}
+    plan=load_plan(cur,plan_id,True);d=request.get_json() or {}
+    if plan.get('origen')=='PEDIDOS':return change_planned(cur,plan,item_id,d)
     if not d or set(d)-{'direccion','turnos'} or ('direccion' in d and 'turnos' in d):
         raise ValueError('Solo puedes ajustar prioridad o turnos. La cantidad y el telar provienen de la tarjeta.')
     queue=entries(cur,plan_id)
@@ -106,12 +142,44 @@ def change(conn,cur,user,plan_id,item_id):
             ON DUPLICATE KEY UPDATE turnos=VALUES(turnos)''',(plan_id,item_id,shifts))
     return dict(mensaje='Proyección interna recalculada desde las tarjetas. La versión del cliente se conserva.')
 
+
+def change_planned(cur,plan,item_id,d):
+    if not d or set(d)-{'direccion','telar_id','turnos'} or 'direccion' in d and len(d)>1:
+        raise ValueError('Ajusta la prioridad, el telar o los turnos de la tanda.')
+    cur.execute('''SELECT p.*,t.hito,t.prioridad,t.detalle_id FROM pieza_programada p
+        JOIN tanda_programada t ON p.tanda_id=t.tanda_id WHERE p.item_id=%s AND t.plan_id=%s FOR UPDATE''',(item_id,plan['plan_id']))
+    piece=cur.fetchone()
+    if not piece:raise ValueError('Primero guarda la propuesta de tandas de este año.')
+    if 'direccion' in d:
+        if d['direccion'] not in ('subir','bajar'):raise ValueError('Selecciona subir o bajar.')
+        cur.execute('''SELECT DISTINCT t.tanda_id,t.prioridad FROM tanda_programada t JOIN pieza_programada p ON p.tanda_id=t.tanda_id
+            WHERE t.plan_id=%s AND t.hito=%s AND p.telar_id=%s ORDER BY t.prioridad,t.tanda_id''',(plan['plan_id'],piece['hito'],piece['telar_id']))
+        group=cur.fetchall();index=next(i for i,r in enumerate(group) if r['tanda_id']==piece['tanda_id'])
+        other=index+(-1 if d['direccion']=='subir' else 1)
+        if 0<=other<len(group):
+            first,second=group[index],group[other]
+            cur.execute('UPDATE tanda_programada SET prioridad=%s WHERE tanda_id=%s',(second['prioridad'],first['tanda_id']))
+            cur.execute('UPDATE tanda_programada SET prioridad=%s WHERE tanda_id=%s',(first['prioridad'],second['tanda_id']))
+    else:
+        loom_id=int(number(d.get('telar_id',piece['telar_id']),'Telar',1,True))
+        cur.execute('SELECT tamano FROM telar WHERE telar_id=%s AND activo=1',(loom_id,));loom=cur.fetchone()
+        if not loom:raise ValueError('Selecciona un telar activo.')
+        cur.execute('''SELECT t.tamano_telar_requerido FROM detalle_orden d JOIN combinacion_prenda c ON c.combina_id=d.combina_id
+            JOIN modelo_prenda m ON m.modelo_id=c.modelo_id JOIN tipo_prenda t ON t.tipo_id=m.tipo_id WHERE d.detalle_id=%s''',(piece['detalle_id'],))
+        validate_loom_compatibility(cur.fetchone()['tamano_telar_requerido'],loom['tamano'])
+        cur.execute('SELECT item_id FROM pieza_programada WHERE tanda_id=%s AND item_id<>%s AND telar_id=%s',(piece['tanda_id'],item_id,loom_id))
+        if cur.fetchone():raise ValueError('Las caras del poncho deben trabajar simultáneamente en dos telares distintos.')
+        shifts,_,_=assigned_workers(cur,plan['plan_id'],loom_id,d.get('turnos',piece['turnos']))
+        cur.execute('UPDATE pieza_programada SET telar_id=%s,turnos=%s WHERE item_id=%s',(loom_id,shifts,item_id))
+    return dict(mensaje='Programación interna recalculada. Las caras del poncho siguen sincronizadas y la copia fija se conserva.')
+
 @plan_bp.post('/planes/<int:plan_id>/congelar')
 @endpoint(admin=True)
 def freeze(conn,cur,user,plan_id):
     plan=load_plan(cur,plan_id,True)
     if plan['cliente_snapshot']: raise ValueError('La versión del cliente ya está congelada y no se modifica.')
-    snapshot=project(cur,plan)
+    if plan.get('origen')=='PEDIDOS':pedidos.persist(cur,plan)
+    snapshot=project(cur,plan,True)
     if not snapshot['tareas'] or snapshot['pendientes']: raise ValueError('Completa la cola y los estándares pendientes antes de congelar la versión del cliente.')
     if any(r['fin'].year>plan['anio'] for r in snapshot['tareas']): raise ValueError('Hay tareas que exceden el año programado. Revisa capacidad y fechas.')
     cur.execute('UPDATE programacion_anual SET cliente_snapshot=%s,congelado_en=NOW(),congelado_por=%s WHERE plan_id=%s',(json.dumps(jsonable(snapshot),ensure_ascii=False),user['user_id'],plan_id))
@@ -161,15 +229,16 @@ def capacity(conn,cur,user,plan_id,order_id):
         tasks=[r for r in projection['tareas'] if r.get('detalle_id')==detail['detalle_id'] and r['etapa']=='TEJIDO']
         std=standard(cur,detail['combina_id'],plan['inicio'])
         planned=sum(r['cantidad'] for r in lots)
-        ready=bool(lots) and all(r['fin_tejido'] for r in lots)
-        periods={key:sum(r['cantidad'] for r in lots if r['fin_tejido'] and period['inicio']<=r['fin_tejido']<=period['fin']) if ready else None for key,period in calendar['periodos'].items()}
-        pending='Completar telares, trabajadoras y estándares de las tarjetas' if not ready else f'Faltan tarjetas de planta para {detail["cantidad_solicitada"]-planned} prendas' if planned<detail['cantidad_solicitada'] else None
+        finish_key='despacho_previsto' if plan.get('origen')=='PEDIDOS' else 'fin_tejido'
+        ready=bool(lots) and all(r[finish_key] for r in lots)
+        periods={key:sum(r['cantidad'] for r in lots if r[finish_key] and period['inicio']<=r[finish_key]<=period['fin']) if ready else None for key,period in calendar['periodos'].items()}
+        pending=('Completar capacidad, telares y estándares para prever el despacho' if plan.get('origen')=='PEDIDOS' else 'Completar telares, trabajadoras y estándares de las tarjetas') if not ready else ('Faltan tandas del pedido' if plan.get('origen')=='PEDIDOS' else f'Faltan tarjetas de planta para {detail["cantidad_solicitada"]-planned} prendas') if planned<detail['cantidad_solicitada'] else None
         rows.append(dict(producto=detail['producto'],solicitadas=detail['cantidad_solicitada'],programadas=planned,
             telares=sorted({r['telar'] for r in tasks if r['telar']}),trabajadoras=sorted({name for r in tasks for name in [r['trabajadora_1_nombre'],r['trabajadora_2_nombre']] if name}),
             meta_tejido=std['meta_tejido_diaria'] if std else None,meta_acabado=std['meta_acabado_diaria'] if std else None,
             unidad_tejido='caras A+B' if 'poncho' in detail['tipo_nombre'].lower() else 'prendas',pendiente=pending,**periods))
-    return dict(pedido=order,calendario=calendar,filas=rows,
-        formula='Días por tarjeta blanca = techo((días de remetido + piezas de la tarjeta / meta por jornada) / turnos). Un poncho completo reúne su cara A y su cara B.')
+    return dict(pedido=order,calendario=calendar,filas=rows,origen=plan.get('origen'),
+        formula=('Tandas desde la cantidad solicitada y prendas por lote. Tejido por cara = techo((remetido + cantidad / meta por jornada) / turnos); caras A/B simultáneas. Después se reserva capacidad de acabado y plazo de despacho.' if plan.get('origen')=='PEDIDOS' else 'Días por tarjeta blanca = techo((días de remetido + piezas de la tarjeta / meta por jornada) / turnos). Un poncho completo reúne su cara A y su cara B.'))
 
 
 @plan_bp.delete('/planes/<int:plan_id>/asignaciones/<int:loom_id>')
@@ -192,6 +261,11 @@ def rename_loom(conn,cur,user,loom_id):
     if not isinstance(label,str) or len(label.strip())>80:raise ValueError('El nombre admite hasta 80 caracteres.')
     size=loom_size(d['tamano']) if 'tamano' in d else loom['tamano']
     if size!=loom['tamano']:
+        cur.execute('''SELECT t.tamano_telar_requerido FROM pieza_programada pp JOIN tanda_programada q ON q.tanda_id=pp.tanda_id
+            JOIN detalle_orden d ON q.detalle_id=d.detalle_id JOIN combinacion_prenda c ON d.combina_id=c.combina_id
+            JOIN modelo_prenda m ON c.modelo_id=m.modelo_id JOIN tipo_prenda t ON m.tipo_id=t.tipo_id
+            WHERE (pp.telar_id=%s OR pp.telar_base_id=%s) AND t.tamano_telar_requerido IS NOT NULL''',(loom_id,loom_id))
+        for planned in cur.fetchall():validate_loom_compatibility(planned['tamano_telar_requerido'],size)
         cur.execute('''SELECT t.tamano_telar_requerido FROM cola_telar q
             JOIN detalle_orden d ON q.detalle_id=d.detalle_id JOIN combinacion_prenda c ON d.combina_id=c.combina_id
             JOIN modelo_prenda m ON c.modelo_id=m.modelo_id JOIN tipo_prenda t ON m.tipo_id=t.tipo_id

@@ -40,17 +40,22 @@ su clave al primer ingreso. No adjuntar ese archivo completo al repositorio.
 
 ## Comprobar programación anual y copia del cliente
 
-Seleccionar la programación del mismo año que el pedido de las tarjetas.
-Las tarjetas amarillas y blancas aparecen automáticamente en «Empresa · ajustable».
-«Cliente · fija» muestra una copia que se genera explícitamente con «Congelar
-versión para cliente», después de completar las tarjetas del pedido, estándares
-y asignaciones anuales de las trabajadoras. Una copia ya generada no se actualiza
-al añadir tarjetas ni al mover prioridades.
+Seleccionar la programación del mismo año que el pedido. Las dos versiones
+calculan tandas usando cantidades solicitadas, prendas por lote, metas y días de
+remetido. No requieren tarjetas reales. Las caras de los ponchos empiezan juntas
+en dos telares distintos; las mantas solo usan el telar grande.
 
-Cuando todavía no existe la copia, la pantalla del cliente muestra los lotes
-detectados en la proyección interna, sus pendientes y un botón para revisarla.
-No muestra el mensaje de registro automático como si se tratara de la versión
-ajustable. Las vistas Lista/Gantt y el PDF se habilitan al existir la copia.
+«Cliente · fija» muestra primero un borrador con Gantt, lista y avance quincenal.
+Los hitos 60/80/100 % esperan a que cada combinación tenga esa proporción acabada
+y prevista para despacho. Acabado usa un equipo separado: el escenario preliminar
+de dos trabajadoras se identifica como no confirmado y puede cambiarse. Hay que
+guardar la capacidad elegida y completar los recursos antes de fijar la copia.
+Con «Fijar versión para el cliente» se conserva el contenido de forma inmutable.
+
+«Empresa · ajustable» permite guardar las tandas propuestas y después cambiar
+prioridades, telares compatibles y turnos sin alterar la copia fija. Las tarjetas
+amarillas y blancas siguen registrando la ejecución real en Lotes y tarjetas.
+Ver [las reglas completas y comprobaciones](PLANIFICACION_2026-12-05.md).
 
 ## Compartir y detener
 

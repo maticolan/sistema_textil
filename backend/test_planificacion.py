@@ -29,6 +29,10 @@ class ExtendedFlow(unittest.TestCase):
         app.testing,app.config['JWT_TOKEN_LOCATION']=self.previous
         produccion.connect=self.original;self.cur.close();self.conn.rollback();self.conn.close()
     def call(self,path,body=None,method='POST',status=200,worker=False):
+        # Casos de compatibilidad del modo histórico derivado de tarjetas.
+        # La nueva previsión por pedido se prueba aparte sin este origen explícito.
+        if path=='planificacion/planes' and body and method=='POST':
+            body={**body,'origen':body.get('origen','TARJETAS')}
         if path=='tarjetas' and body and not body.get('tejido_externo'):
             self.cur.execute('SELECT combina_id FROM detalle_orden WHERE detalle_id=%s',(body['detalle_id'],))
             detail=self.cur.fetchone()

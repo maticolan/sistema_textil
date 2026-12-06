@@ -24,10 +24,14 @@ $schemaTester = Join-Path $env:TEMP 'textil-tester-estructura.sql'
 ```
 
 Se crea exclusivamente el proyecto Docker `sistema-textil-tester`, con base
-`textil_tester`, volumen persistente y datos ficticios: dos combinaciones,
-pedido DEMO-001, metas de ejemplo, siete telares y una programación con tres
+`textil_tester`, volumen persistente y datos ficticios: dos combinaciones con
+códigos como `M####-####` y `J####-####`, un pedido numérico, metas de ejemplo,
+siete telares y una programación con tres
 trabajadoras ficticias asignadas. Las metas no son cifras confirmadas de la empresa.
 La inicialización rechaza un entorno ya existente y volcados con registros.
+Los modelos de cuatro dígitos, combinaciones de cuatro dígitos y número de
+pedido se generan aleatoriamente con el formato habitual. No se copian códigos
+de la empresa ni se muestran nombres «DEMO» en esos identificadores.
 
 Las claves aleatorias y credenciales quedan fuera del repositorio, en
 `%LOCALAPPDATA%\SistemaTextilTester`. El archivo `credenciales.json` contiene

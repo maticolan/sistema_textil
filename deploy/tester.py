@@ -69,6 +69,14 @@ def build():
         run(['docker', 'build', '-t', f'sistema-textil-{service}:tester', '-f', dockerfile, '.'])
 
 
+def example_codes(year):
+    manta,poncho=secrets.SystemRandom().sample(range(1600,2000),2)
+    return dict(manta=str(manta),poncho=str(poncho),
+                manta_combinacion=f'{secrets.randbelow(9)+1:04d}',
+                poncho_combinacion=f'{secrets.randbelow(9)+1:04d}',
+                pedido=f'{year % 100:02d}{secrets.randbelow(900)+100}')
+
+
 def init(schema_file):
     if CONFIG.exists():
         raise RuntimeError('El entorno ya existe. Usa status o start; no se sobrescriben sus datos.')
@@ -96,13 +104,14 @@ def init(schema_file):
     (STATE / 'credenciales.json').write_text(json.dumps(accounts, indent=2), encoding='utf-8')
     day = datetime.now(timezone(timedelta(hours=-5))).date().isoformat()
     year = int(day[:4])
+    codes=example_codes(year)
     database(config, f"CREATE USER 'textil_app'@'%' IDENTIFIED BY '{config['db_password']}'; "
              "GRANT SELECT,INSERT,UPDATE,DELETE ON textil_tester.* TO 'textil_app'@'%';\n"
              "INSERT INTO usuario(user_id,nombre,username,password,tipo,usuario_ingreso,requiere_cambio_clave) VALUES " + ','.join(rows) + ";\n"
              "INSERT INTO area(area_id,nombre,estado) VALUES (1,'Tejido','Activo'),(2,'Acabado','Activo');\n"
              "INSERT INTO tipo_prenda(tipo_id,nombre,cod_prefijo,tamano_telar_requerido) VALUES (1,'Manta','M','GRANDE'),(2,'Poncho','J',NULL);\n"
-             "INSERT INTO modelo_prenda(modelo_id,nombre,tipo_id) VALUES (1,'DEMO-MANTA',1),(2,'DEMO-PONCHO',2);\n"
-             "INSERT INTO combinacion_prenda(combina_id,nombre,modelo_id) VALUES (1,'0001',1),(2,'0001',2);\n"
+             f"INSERT INTO modelo_prenda(modelo_id,nombre,tipo_id) VALUES (1,'{codes['manta']}',1),(2,'{codes['poncho']}',2);\n"
+             f"INSERT INTO combinacion_prenda(combina_id,nombre,modelo_id) VALUES (1,'{codes['manta_combinacion']}',1),(2,'{codes['poncho_combinacion']}',2);\n"
              "INSERT INTO proceso(proceso_id,codigo,nombre,etapa,area_id,orden_referencia) VALUES "
              "(1,'URDIDO','Urdido','URDIDO',1,1),(2,'REMETIDO','Remetido','PREPARACION',1,2),"
              "(3,'TEJIDO','Tejido','TEJIDO',1,3),(4,'ACABADO','Acabado','ACABADO',2,4);\n")
@@ -110,7 +119,7 @@ def init(schema_file):
         database(config, (ROOT / 'backend/migrations' / migration).read_text(encoding='utf-8'))
     database(config, "INSERT INTO ubicacion_produccion(codigo,nombre) VALUES "
              "('ALMACEN_A','Almacén A'),('ALMACEN_B','Almacén B'),('ALMACEN_C','Almacén C');\n"
-             f"INSERT INTO orden_produccion(orden_id,numero_orden,anio) VALUES (1,'DEMO-001',{year});\n"
+             f"INSERT INTO orden_produccion(orden_id,numero_orden,anio) VALUES (1,'{codes['pedido']}',{year});\n"
              "INSERT INTO detalle_orden(detalle_id,orden_id,combina_id,cantidad_solicitada) VALUES (1,1,1,20),(2,1,2,20);\n"
              "INSERT INTO estandar_combinacion(combina_id,meta_tejido_diaria,dias_remetido,unidades_por_lote,vigente_desde,meta_acabado_diaria) "
              f"VALUES (1,5,2,5,'{day}',25),(2,4,2,10,'{day}',20);\n"
@@ -119,6 +128,7 @@ def init(schema_file):
              "SELECT 1,telar_id,1,CASE numero WHEN 'G-01' THEN 4 WHEN 'C-01' THEN 2 ELSE 3 END "
              "FROM telar WHERE numero IN ('G-01','C-01','C-02');\n")
     config['initialized'] = True
+    config['fixture_codes'] = codes
     save(config)
     dc(config, 'up', '-d', '--no-build', 'api', 'web')
     print('Entorno listo. Credenciales temporales (no compartir públicamente): ' + str(STATE / 'credenciales.json'))

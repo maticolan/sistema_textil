@@ -38,6 +38,20 @@ Las claves aleatorias y credenciales quedan fuera del repositorio, en
 las cuentas temporales. Compartir cada cuenta por un canal privado y cambiar
 su clave al primer ingreso. No adjuntar ese archivo completo al repositorio.
 
+## Comprobar programación anual y copia del cliente
+
+Seleccionar la programación del mismo año que el pedido de las tarjetas.
+Las tarjetas amarillas y blancas aparecen automáticamente en «Empresa · ajustable».
+«Cliente · fija» muestra una copia que se genera explícitamente con «Congelar
+versión para cliente», después de completar las tarjetas del pedido, estándares
+y asignaciones anuales de las trabajadoras. Una copia ya generada no se actualiza
+al añadir tarjetas ni al mover prioridades.
+
+Cuando todavía no existe la copia, la pantalla del cliente muestra los lotes
+detectados en la proyección interna, sus pendientes y un botón para revisarla.
+No muestra el mensaje de registro automático como si se tratara de la versión
+ajustable. Las vistas Lista/Gantt y el PDF se habilitan al existir la copia.
+
 ## Compartir y detener
 
 ### Método vigente: claves privadas individuales
